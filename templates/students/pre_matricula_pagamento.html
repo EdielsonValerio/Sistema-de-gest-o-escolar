@@ -1,0 +1,7 @@
+{% extends "base_publico.html" %}
+{% block title %}Pagamento da 1ª parcela{% endblock %}
+{% block content %}
+<h1 class="h4 page-title">Pagamento da 1ª parcela</h1>
+<p class="page-sub">Pré-matrícula de <strong>{{ aluno.nome }}</strong>.</p>
+{% include "students/_pre_matricula_pagamento.html" %}
+{% endblock %}

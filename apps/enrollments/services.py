@@ -42,7 +42,7 @@ TENTATIVAS_NUMERO = 50
 
 
 def _gravar_com_numero(instituicao, aluno, turma, oficial, pendente, data_ingresso, observacoes, usuario,
-                       matricula_anterior):
+                       matricula_anterior, **extras):
     """Grava a matrícula. Se o número gerado já existir (contador atrasado em relação aos números já emitidos,
     p.ex. após restaurar/importar dados), avança a sequência até achar um número livre, sem reaproveitar números."""
     ultimo_numero = None
@@ -55,7 +55,7 @@ def _gravar_com_numero(instituicao, aluno, turma, oficial, pendente, data_ingres
                     ano_letivo=turma.ano_letivo if oficial else None, numero=numero,
                     status=M.Status.PENDENTE if pendente else M.Status.ATIVA,
                     data_ingresso=data_ingresso, observacoes=observacoes, criado_por=usuario,
-                    matricula_anterior=matricula_anterior)
+                    matricula_anterior=matricula_anterior, **extras)
         except IntegrityError as exc:
             if numero is not None and M.objects.filter(instituicao=instituicao, numero=numero).exists():
                 ultimo_numero = numero  # número já usado: tenta o próximo da sequência
@@ -77,8 +77,11 @@ def _motivo_integridade(aluno, turma, oficial, exc):
 
 @transaction.atomic
 def criar_matricula(*, aluno, turma, usuario, data_ingresso=None, pendente=False, observacoes="",
-                    matricula_anterior=None):
-    """Vincula o aluno à turma (oficial ou não oficial) e gera o número, se aplicável."""
+                    matricula_anterior=None, pre_matricula_online=False, efetivar_ao_pagar=False):
+    """Vincula o aluno à turma (oficial ou não oficial) e gera o número, se aplicável.
+
+    `pre_matricula_online`: matrícula PENDENTE criada pela pré-matrícula com cobrança antecipada; a pré-matrícula do
+    aluno só é formalizada quando ela for efetivada (`ativar_pre_matricula`)."""
     from apps.academic.models import Turma
 
     instituicao = aluno.instituicao
@@ -95,16 +98,25 @@ def criar_matricula(*, aluno, turma, usuario, data_ingresso=None, pendente=False
             "Use a transferência para trocar de turma.")
     _validar_capacidade(turma)
 
+    if pre_matricula_online and not (oficial and pendente):
+        raise ValidationError("A pré-matrícula online com cobrança exige turma oficial e matrícula pendente.")
     m = _gravar_com_numero(instituicao, aluno, turma, oficial, pendente, data_ingresso, observacoes, usuario,
-                           matricula_anterior)
+                           matricula_anterior, pre_matricula_online=pre_matricula_online,
+                           efetivar_ao_pagar=efetivar_ao_pagar)
     _audit(m, usuario, "MATRICULA_CRIADA", f"Vínculo criado na turma {turma.nome}")
-    if oficial and aluno.pre_matricula_online:  # a pré-matrícula online foi formalizada
+    if oficial and not pre_matricula_online:
+        _formalizar_pre_matricula(aluno, m, usuario)
+    return m
+
+
+def _formalizar_pre_matricula(aluno, m, usuario):
+    """Encerra a situação "pré-matrícula online" do aluno quando a matrícula oficial é efetivada."""
+    if aluno.pre_matricula_online:
         aluno.pre_matricula_online = False
         aluno.save(update_fields=["pre_matricula_online"])
-        registrar(instituicao=instituicao, usuario=usuario, acao="PRE_MATRICULA_FORMALIZADA", entidade="Aluno",
+        registrar(instituicao=aluno.instituicao, usuario=usuario, acao="PRE_MATRICULA_FORMALIZADA", entidade="Aluno",
                   entidade_id=aluno.pk, aluno_id=aluno.pk, descricao="Pré-matrícula online formalizada",
                   dados={"matricula_id": m.pk})
-    return m
 
 
 def _bloquear(matricula):
@@ -118,8 +130,27 @@ def _exigir_transicao(m, novo):
 
 
 @transaction.atomic
+def ativar_pre_matricula(matricula, usuario, automatica=False):
+    """PENDENTE → ATIVA de uma pré-matrícula online paga (chamado por `finance.services.efetivar_pre_matricula`,
+    que também gera as demais parcelas e confere o pagamento)."""
+    m = _bloquear(matricula)
+    if not m.pre_matricula_online:
+        raise ValidationError("Esta matrícula não veio da pré-matrícula online com cobrança antecipada.")
+    _exigir_transicao(m, M.Status.ATIVA)
+    m.status = M.Status.ATIVA
+    m.save(update_fields=["status"])
+    _audit(m, usuario, "MATRICULA_ATIVADA",
+           "Matrícula ativada após o pagamento da 1ª parcela" if automatica else "Matrícula ativada (pré-matrícula paga)")
+    _formalizar_pre_matricula(m.aluno, m, usuario)
+    return m
+
+
+@transaction.atomic
 def ativar_matricula(matricula, usuario):
     m = _bloquear(matricula)
+    if m.pre_matricula_online and m.status == M.Status.PENDENTE:
+        raise ValidationError("Esta matrícula vem da pré-matrícula online com cobrança da 1ª parcela: use "
+                              "«Efetivar matrícula», que confere o pagamento e gera as demais parcelas.")
     _exigir_transicao(m, M.Status.ATIVA)
     m.status = M.Status.ATIVA
     m.save(update_fields=["status"])
@@ -144,6 +175,10 @@ def cancelar_matricula(matricula, usuario, justificativa, data=None, cancelar_pa
         raise ValidationError("Informe a justificativa do cancelamento.")
     m = _bloquear(matricula)
     _exigir_transicao(m, M.Status.CANCELADA)
+    # pré-matrícula online ainda pendente: a cobrança da 1ª parcela foi gerada pelo sistema, então ela é cancelada
+    # junto (e o boleto, no banco), sem depender da permissão de cancelar parcelas. Parcela já paga não é tocada.
+    if m.pre_matricula_online and m.status == M.Status.PENDENTE:
+        cancelar_parcelas_em_aberto = True
     m.status = M.Status.CANCELADA
     m.data_saida = max(data or timezone.localdate(), m.data_ingresso)
     m.save(update_fields=["status", "data_saida"])

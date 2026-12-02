@@ -49,6 +49,15 @@ def badge_matricula(m):
     return format_html('<span class="badge text-bg-{}">{}</span>', cor, m.get_status_display())
 
 
+@register.simple_tag
+def badge_pre_matricula(m):
+    """Situação da pré-matrícula com cobrança antecipada (aguardando pagamento / paga, aguardando efetivação)."""
+    s = m.situacao_pre_matricula
+    if not s:
+        return ""
+    return format_html('<span class="badge text-bg-{}">{}</span>', s[2], s[1])
+
+
 @register.filter
 def field_class(bound_field):
     return "is-invalid" if bound_field.errors else ""

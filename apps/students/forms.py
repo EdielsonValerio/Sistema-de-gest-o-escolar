@@ -4,7 +4,7 @@ from django import forms
 from django.core.exceptions import ValidationError
 from django.utils import timezone
 
-from apps.academic.models import AnoLetivo, SerieOfertada, SerieReferencia
+from apps.academic.models import AnoLetivo, SerieOfertada, SerieReferencia, Turma
 from apps.core.mixins import BaseModelForm
 
 from .models import Aluno, AlunoResponsavelFinanceiro as Vinculo, Responsavel, UF
@@ -242,6 +242,58 @@ class PreMatriculaForm(AlunoForm):
         self.fields["contato_alternativo"].widget.attrs.update({"autocomplete": "off", "tabindex": "-1"})
         self.fields["aceite"].widget.attrs.pop("class", None)
         self.fields["aceite"].widget.attrs["class"] = "form-check-input"
+        self._preparar_turma_e_plano()
+
+    # ---- turma e plano (planos que cobram a 1ª parcela na pré-matrícula)
+    def _preparar_turma_e_plano(self):
+        """Se a escola tem planos que cobram a 1ª parcela na pré-matrícula, oferece "turma" e "plano"."""
+        from django.db.models import Count
+
+        from apps.enrollments.models import Matricula
+        from apps.finance.services import planos_da_pre_matricula
+
+        self._planos = []
+        self._turmas_lotadas = set()
+        anos = set(self.fields["ano_letivo"].queryset.values_list("pk", flat=True))
+        candidatos = [p for p in planos_da_pre_matricula(self.instituicao) if p.turma.ano_letivo_id in anos]
+        ocupadas = dict(Matricula.objects.filter(turma__in=[p.turma_id for p in candidatos],
+                                                 status__in=Matricula.STATUS_VIGENTES)
+                        .values_list("turma").annotate(n=Count("id")))
+        lotada = lambda p: bool(p.turma.capacidade and ocupadas.get(p.turma_id, 0) >= p.turma.capacidade)  # noqa: E731
+        self._planos = [p for p in candidatos if not lotada(p)]
+        self._turmas_lotadas = {str(p.turma_id) for p in candidatos if lotada(p)}
+        if not self._planos:
+            return
+        self.fields["turma"] = forms.ModelChoiceField(
+            label="Turma desejada", required=False, empty_label="— selecione —",
+            queryset=Turma.objects.filter(pk__in={p.turma_id for p in self._planos}).order_by("nome"),
+            error_messages={"invalid_choice": "Esta turma não está disponível (sem vagas ou de outra série/ano). "
+                                              "Escolha outra turma."})
+        self.fields["plano"] = forms.ModelChoiceField(
+            label="Plano de pagamento", required=False, empty_label="— selecione —",
+            queryset=type(self._planos[0]).objects.filter(pk__in=[p.pk for p in self._planos]).order_by("nome"),
+            help_text="A 1ª parcela é cobrada agora; as demais são geradas quando a matrícula for efetivada.")
+        self.fields["plano"].label_from_instance = self._rotulo_do_plano
+        self.SECOES = [self.SECOES[0], ("Turma e plano de pagamento", ["turma", "plano"]), *self.SECOES[1:]]
+
+    @staticmethod
+    def _rotulo_do_plano(p):
+        valor = f"{p.valor_parcela:.2f}".replace(".", ",")
+        return f"{p.nome} — {p.quantidade_parcelas}x de R$ {valor}"
+
+    @property
+    def tem_cobranca_na_pre_matricula(self):
+        return "plano" in self.fields
+
+    def opcoes_turma_plano(self):
+        """Dados para o filtro em cascata (ano/série → turma → plano) feito no navegador; o servidor revalida tudo."""
+        por_turma = {}
+        for p in self._planos:
+            t = p.turma
+            e = por_turma.setdefault(t.pk, {"turma": t.pk, "nome": t.nome, "ano": t.ano_letivo_id,
+                                            "serie": t.serie_ofertada.serie_referencia_id, "planos": []})
+            e["planos"].append({"id": p.pk, "rotulo": self._rotulo_do_plano(p)})
+        return list(por_turma.values())
 
     @property
     def sem_vagas_abertas(self):
@@ -259,4 +311,48 @@ class PreMatriculaForm(AlunoForm):
         if ano and serie and not SerieOfertada.objects.filter(
                 ano_letivo=ano, serie_referencia=serie, situacao=SerieOfertada.Situacao.ATIVA).exists():
             self.add_error("serie", "Esta série não está disponível para o ano letivo escolhido.")
+        self._validar_turma_e_plano(d)
+        if (self.is_bound and "turma" not in self.fields
+                and str(self.data.get("turma") or "") in self._turmas_lotadas):
+            # a última vaga foi ocupada entre a abertura e o envio e não sobrou turma com plano: não cai no fluxo
+            # sem cobrança em silêncio; a família é avisada e o formulário é recarregado.
+            raise ValidationError("A turma escolhida não tem mais vagas. Atualize a página ou procure o colégio.")
         return d
+
+    def _validar_turma_e_plano(self, d):
+        ano, serie = d.get("ano_letivo"), d.get("serie")
+        if not (self.tem_cobranca_na_pre_matricula and ano and serie):
+            return
+        elegiveis = [p for p in self._planos
+                     if p.turma.ano_letivo_id == ano.pk and p.turma.serie_ofertada.serie_referencia_id == serie.pk]
+        if not elegiveis:  # série sem plano que cobre a 1ª parcela: segue o fluxo antigo (sem turma e sem cobrança)
+            d["turma"] = d["plano"] = None
+            return
+        turma, plano = d.get("turma"), d.get("plano")
+        if not turma:
+            if "turma" not in self.errors:
+                self.add_error("turma", "Escolha a turma desejada.")
+        elif turma.pk not in {p.turma_id for p in elegiveis}:
+            self.add_error("turma", "Esta turma não está disponível para a série e o ano letivo escolhidos.")
+        if not plano:
+            if "plano" not in self.errors:
+                self.add_error("plano", "Escolha o plano de pagamento.")
+        elif turma and plano.turma_id != turma.pk:
+            self.add_error("plano", "O plano escolhido não pertence à turma.")
+        if plano and not self._documento_do_responsavel(d) and self._cobranca_bancaria_ativa():
+            self.add_error("resp_tipo", "Para gerar a cobrança, informe o CPF do responsável financeiro escolhido.")
+
+    @staticmethod
+    def _documento_do_responsavel(d):
+        tipo = d.get("resp_tipo")
+        if tipo == Vinculo.Parentesco.PAI:
+            return d.get("cpf_pai")
+        if tipo == Vinculo.Parentesco.MAE:
+            return d.get("cpf_mae")
+        if tipo == Vinculo.Parentesco.PROPRIO:
+            return d.get("cpf")
+        return d.get("resp_documento") or d.get("resp_existente")
+
+    def _cobranca_bancaria_ativa(self):
+        from apps.billing.services import cobranca_ativa
+        return cobranca_ativa(self.instituicao) is not None

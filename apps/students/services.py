@@ -115,3 +115,21 @@ def cadastrar_pre_matricula(*, form, instituicao):
               entidade_id=aluno.pk, aluno_id=aluno.pk, descricao="Pré-matrícula online recebida",
               dados={"ano_letivo_id": d["ano_letivo"].pk, "serie_id": d["serie"].pk})
     return aluno
+
+
+@transaction.atomic
+def cadastrar_pre_matricula_com_cobranca(*, form, instituicao):
+    """Pré-matrícula online: cadastra o aluno e, se o plano escolhido cobra a 1ª parcela, cria a matrícula pendente,
+    o contrato e SÓ a 1ª parcela. Tudo ou nada. Retorna (aluno, parcela ou None)."""
+    d = form.cleaned_data
+    aluno = cadastrar_pre_matricula(form=form, instituicao=instituicao)
+    plano, turma = d.get("plano"), d.get("turma")
+    if plano is None:
+        return aluno, None
+    responsavel = aluno.responsavel_financeiro_atual
+    if responsavel is None:
+        raise ValidationError("Informe o responsável financeiro.")
+    from apps.finance.services import iniciar_pre_matricula_com_cobranca
+    _, _, parcela = iniciar_pre_matricula_com_cobranca(aluno=aluno, turma=turma, plano=plano,
+                                                       responsavel=responsavel)
+    return aluno, parcela

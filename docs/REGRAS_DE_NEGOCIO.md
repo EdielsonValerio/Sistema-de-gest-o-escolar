@@ -229,3 +229,24 @@ Cada escola tem a **sua** configuração (provedor, ambiente, chave de API e dad
 - **Situação:** Sem notas · Em andamento · Aprovado · Recuperação final · Aprovado na recuperação final · Reprovado · Reprovado por frequência. A situação final só é calculada com todas as fases lançadas.
 - **Fórmulas:** avaliadas no servidor sem `eval` (somente números, variáveis do contexto, `+ - * / % **`, comparações, `and/or/not` e `MAX MIN MEDIA SOMA ABS ARRED SE`; decimais com ponto).
 - **Publicação e versões:** o modelo nasce em rascunho; a publicação valida fórmulas, fases e conflitos. Com notas lançadas a estrutura (fases/componentes/séries/ano) trava; só parâmetros (nota mínima, fórmulas, arredondamento) podem mudar, com auditoria. Mudança estrutural = duplicar para outro ano ou despublicar antes do lançamento de notas.
+
+## Pré-matrícula online com cobrança da 1ª parcela
+
+**Configuração (duas chaves):**
+- **Plano financeiro → "Cobrar primeira parcela na pré-matrícula?"** (padrão: não). Desligado, o plano e a pré-matrícula funcionam como antes.
+- **Configurações gerais → "Matricular aluno automaticamente após o pagamento da primeira parcela?"** (padrão: não).
+
+**Fluxo:**
+1. No formulário público, se a série/ano tiver turma com plano que cobra a 1ª parcela, a família escolhe a **turma** e depois o **plano**. Série sem plano assim segue o fluxo antigo (cadastro sem cobrança).
+2. O envio cria, numa única transação, o aluno, a matrícula **pendente** (a vaga é reservada), o contrato e **somente a 1ª parcela**. Vencimento: a data do plano, ou hoje + 3 dias se ela já passou. Descontos automáticos entram na 1ª parcela. Turma lotada no envio: nada é gravado e a família é avisada.
+3. O pagamento só conta quando a parcela fica **quitada** (webhook/consulta ao banco, conciliação ou caixa). Criar ou abrir o boleto não efetiva nada. Pagamento parcial, cobrança cancelada ou boleto cancelado também não.
+4. Pago + automática ligada: a matrícula vira **ativa** e as demais parcelas são geradas (cronograma e descontos guardados no contrato; a 1ª parcela não é refeita). Pago + automática desligada: situação **"Paga, aguardando efetivação"**; a secretaria usa **Efetivar matrícula** (permissão `enrollments.efetivar_pre_matricula`: Administrador e Secretaria) quando quiser.
+5. Se a efetivação automática falhar, o pagamento continua registrado, a pré-matrícula fica "paga, aguardando efetivação" e pode ser concluída pelo botão ou pela rotina de conciliação.
+
+**Garantias:** idempotente (pagamento repetido, clique repetido ou webhook repetido não duplicam parcelas nem matrícula); a regra da escola é **copiada para a matrícula no momento da pré-matrícula**, então mudar a configuração depois não altera processos em andamento; isolamento por escola em todas as telas e ações.
+
+**Situações exibidas (lista de Matrículas, ficha do aluno, página da família):** *Aguardando pagamento* · *Paga, aguardando efetivação* · matrícula *Ativa* (efetivada).
+
+**Cancelamento:** cancelar uma pré-matrícula ainda pendente cancela também a cobrança da 1ª parcela em aberto (e o boleto no banco), sem depender da permissão de cancelar parcelas. Parcela já paga não é alterada: eventual devolução é tratada pelo financeiro. Com a pré-matrícula pendente, a ficha não oferece "Vincular a turma"; depois de cancelada, a secretaria pode matricular por outro caminho.
+
+**Limitações:** o estorno de um recebimento da 1ª parcela **depois** da matrícula efetivada não desfaz a matrícula nem remove as demais parcelas (decisão da escola). O pagamento por boleto/Pix depende da cobrança bancária estar ativa; sem ela, a família é orientada a pagar na escola e o recebimento no caixa também efetiva.

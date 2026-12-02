@@ -47,7 +47,7 @@ def permissoes_por_perfil():
         + _crud("academic", "anoletivo") + _crud("academic", "serieofertada") + _crud("academic", "turma")
         + ver("academic", "seriereferencia")
         + _crud("enrollments", "matricula")
-        + _codes("enrollments", "transferir_matricula", "cancelar_matricula")
+        + _codes("enrollments", "transferir_matricula", "cancelar_matricula", "efetivar_pre_matricula")
         + ver("finance", "planofinanceiro", "desconto", "parcela", "contratofinanceiro")
         + _codes("finance", "gerar_cobrancas", "matricular_sem_cobranca")
         + ver("core", "configuracaonumeracao")

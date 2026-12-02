@@ -533,4 +533,5 @@ def conciliar(instituicao, usuario=None):
                 sincronizar_parcela(c.parcela, usuario)  # parcela já resolvida, mas o boleto segue vivo: cancela de novo
         except ValidationError as exc:
             log.warning("Conciliação: boleto %s não consultado: %s", c.pk, exc.messages[0])
+    fin.efetivar_pre_matriculas_pagas(instituicao, usuario)  # rede de segurança da matrícula automática
     return pagos

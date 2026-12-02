@@ -18,4 +18,6 @@ urlpatterns = [
     path("pre-matricula/<str:token>/", pm.PreMatriculaPublicaView.as_view(), name="pre_matricula_publica"),
     path("pre-matricula/<str:token>/concluido/", pm.PreMatriculaConcluidaView.as_view(),
          name="pre_matricula_concluida"),
+    path("pre-matricula/<str:token>/pagamento/<uuid:cobranca>/", pm.PreMatriculaPagamentoView.as_view(),
+         name="pre_matricula_pagamento"),
 ]

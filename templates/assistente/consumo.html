@@ -1,0 +1,39 @@
+{% extends "base.html" %}
+{% load ui %}
+{% block title %}Consumo da IA{% endblock %}
+{% block content %}
+<div class="d-flex justify-content-between flex-wrap gap-2 mb-2">
+  <div><h1 class="h4 page-title">Consumo do assistente de IA</h1><p class="page-sub">Tokens usados por escola. Serve de base para definir o preço do módulo.</p></div>
+  <a class="btn btn-outline-secondary align-self-start" href="?mes={{ mes_valor }}&preco_entrada={{ preco_entrada|urlencode }}&preco_saida={{ preco_saida|urlencode }}&cambio={{ cambio|urlencode }}&formato=csv"><i class="bi bi-download"></i> Baixar CSV</a>
+</div>
+<form class="card card-body mb-3" method="get"><div class="row g-2 align-items-end">
+  <div class="col-md-2"><label class="form-label small mb-1" for="f-m">Mês</label><input id="f-m" class="form-control" type="month" name="mes" value="{{ mes_valor }}"></div>
+  <div class="col-md-3"><label class="form-label small mb-1" for="f-pe">Preço por 1 milhão de tokens de entrada (US$)</label><input id="f-pe" class="form-control" name="preco_entrada" value="{{ preco_entrada }}" inputmode="decimal" placeholder="informe o preço vigente"></div>
+  <div class="col-md-3"><label class="form-label small mb-1" for="f-ps">Preço por 1 milhão de tokens de saída (US$)</label><input id="f-ps" class="form-control" name="preco_saida" value="{{ preco_saida }}" inputmode="decimal" placeholder="informe o preço vigente"></div>
+  <div class="col-md-2"><label class="form-label small mb-1" for="f-c">Dólar (R$)</label><input id="f-c" class="form-control" name="cambio" value="{{ cambio }}" inputmode="decimal" placeholder="1 = sem conversão"></div>
+  <div class="col-auto"><button class="btn btn-outline-primary" type="submit"><i class="bi bi-calculator"></i> Calcular</button></div>
+</div>
+<div class="form-text mt-2">Os preços não ficam gravados: digite os valores da tabela de preços da Anthropic para o modelo usado. O custo é uma estimativa; a fatura real é a do Console.</div></form>
+
+<div class="card mb-3"><div class="card-header">{{ mes|date:"F \d\e Y" }}</div>
+<div class="table-responsive"><table class="table table-sm align-middle mb-0">
+<thead><tr><th>Escola</th><th>Modelo</th><th class="text-end">Perguntas</th><th class="text-end">Entrada</th><th class="text-end">Saída</th><th class="text-end">Total</th><th class="text-end">Limite</th><th style="min-width:9rem">Uso do limite</th>{% if com_custo %}<th class="text-end">Custo estimado</th>{% endif %}</tr></thead>
+<tbody>
+{% for r in linhas %}<tr>
+  <td><strong>{{ r.escola.nome }}</strong>{% if not r.habilitada %} <span class="badge text-bg-secondary">módulo desligado</span>{% elif not r.ativa %} <span class="badge text-bg-light border">não ativada pela escola</span>{% endif %}</td>
+  <td class="small">{{ r.modelo }}</td><td class="text-end">{{ r.perguntas }}</td><td class="text-end">{{ r.entrada }}</td><td class="text-end">{{ r.saida }}</td><td class="text-end fw-semibold">{{ r.total }}</td>
+  <td class="text-end">{% if r.limite %}{{ r.limite }}{% else %}<span class="text-muted">sem limite</span>{% endif %}</td>
+  <td>{% if r.percentual is not None %}<div class="progress" role="progressbar" aria-label="Uso do limite" aria-valuenow="{{ r.percentual }}" aria-valuemin="0" aria-valuemax="100"><div class="progress-bar {% if r.percentual >= 100 %}bg-danger{% elif r.percentual >= 80 %}bg-warning{% endif %}" style="width: {% if r.percentual > 100 %}100{% else %}{{ r.percentual }}{% endif %}%">{{ r.percentual }}%</div></div>{% else %}—{% endif %}</td>
+  {% if com_custo %}<td class="text-end money">{% if r.custo is not None %}{{ r.custo|brl }}{% endif %}</td>{% endif %}
+</tr>{% empty %}<tr><td colspan="9" class="text-center text-muted py-4">Nenhuma escola com o assistente contratado ou com uso neste mês.</td></tr>{% endfor %}
+</tbody>
+{% if linhas %}<tfoot><tr class="fw-semibold"><td colspan="2">Total</td><td class="text-end">{{ totais.perguntas }}</td><td class="text-end">{{ totais.entrada }}</td><td class="text-end">{{ totais.saida }}</td><td class="text-end">{{ totais.total }}</td><td colspan="2"></td>{% if com_custo %}<td class="text-end money">{% if totais.custo is not None %}{{ totais.custo|brl }}{% endif %}</td>{% endif %}</tr></tfoot>{% endif %}
+</table></div></div>
+
+<div class="card"><div class="card-header">Últimos meses (todas as escolas)</div>
+<div class="table-responsive"><table class="table table-sm mb-0">
+<thead><tr><th>Mês</th><th class="text-end">Escolas</th><th class="text-end">Perguntas</th><th class="text-end">Entrada</th><th class="text-end">Saída</th><th class="text-end">Total</th>{% if com_custo %}<th class="text-end">Custo estimado</th>{% endif %}</tr></thead>
+<tbody>{% for m in historico %}<tr><td><a href="?mes={{ m.mes|date:'Y-m' }}&preco_entrada={{ preco_entrada|urlencode }}&preco_saida={{ preco_saida|urlencode }}&cambio={{ cambio|urlencode }}">{{ m.mes|date:"m/Y" }}</a></td><td class="text-end">{{ m.escolas }}</td><td class="text-end">{{ m.perguntas }}</td><td class="text-end">{{ m.entrada }}</td><td class="text-end">{{ m.saida }}</td><td class="text-end fw-semibold">{{ m.total }}</td>{% if com_custo %}<td class="text-end money">{% if m.custo is not None %}{{ m.custo|brl }}{% endif %}</td>{% endif %}</tr>
+{% empty %}<tr><td colspan="7" class="text-center text-muted py-3">Ainda não há consumo registrado.</td></tr>{% endfor %}</tbody>
+</table></div></div>
+{% endblock %}

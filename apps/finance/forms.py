@@ -15,6 +15,7 @@ class PlanoForm(BaseModelForm):
         ("Plano", ["nome", "turma", "situacao"]),
         ("Valores e parcelas", ["valor_total", "quantidade_parcelas", "data_primeira_parcela", "dia_vencimento"]),
         ("Multa e juros por atraso", ["aplicar_encargos", "multa_percentual", "juros_mensal_percentual"]),
+        ("Pré-matrícula online", ["cobrar_primeira_parcela_na_pre_matricula"]),
         ("Observações", ["observacoes"]),
     ]
 
@@ -22,7 +23,8 @@ class PlanoForm(BaseModelForm):
         model = PlanoFinanceiro
         fields = ["nome", "turma", "valor_total", "quantidade_parcelas", "data_primeira_parcela", "dia_vencimento",
                   "aplicar_encargos", "multa_percentual", "juros_mensal_percentual",
-                  "situacao", "observacoes"]
+                  "cobrar_primeira_parcela_na_pre_matricula", "situacao", "observacoes"]
+        labels = {"cobrar_primeira_parcela_na_pre_matricula": "Cobrar primeira parcela na pré-matrícula?"}
         widgets = {"observacoes": forms.Textarea(attrs={"rows": 2})}
         help_texts = {
             "valor_total": "O valor de cada parcela é calculado automaticamente (a diferença de centavos fica na última).",

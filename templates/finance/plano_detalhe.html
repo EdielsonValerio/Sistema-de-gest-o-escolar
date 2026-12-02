@@ -12,6 +12,7 @@
     <dt class="col-6">Parcelas</dt><dd class="col-6">{{ plano.quantidade_parcelas }}</dd>
     {% if plano.desconto_padrao_percentual %}<dt class="col-6">Desconto padrão (antigo)</dt><dd class="col-6">{{ plano.desconto_padrao_percentual }}%</dd>{% endif %}
     <dt class="col-6">Dia de vencimento</dt><dd class="col-6">{{ plano.dia_vencimento }}</dd>
+    <dt class="col-6">1ª parcela na pré-matrícula</dt><dd class="col-6">{% if plano.cobrar_primeira_parcela_na_pre_matricula %}<span class="badge text-bg-info">Cobrada na pré-matrícula online</span>{% else %}Não cobra{% endif %}</dd>
     <dt class="col-6">Multa / juros</dt><dd class="col-6">{% if plano.aplicar_encargos %}{{ plano.multa_percentual }}% + {{ plano.juros_mensal_percentual }}% a.m.{% else %}Não cobra{% endif %}</dd>
   </dl></div></div></div>
   <div class="col-lg-8"><div class="card"><div class="card-header">Cronograma (prévia)</div><div class="table-responsive"><table class="table table-sm mb-0">

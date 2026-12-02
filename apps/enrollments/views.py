@@ -26,7 +26,7 @@ class MatriculaListView(PaginacaoMixin, InstituicaoQuerysetMixin, ListView):
     def get_queryset(self):
         g = self.request.GET
         qs = (super().get_queryset().select_related("aluno", "turma__serie_ofertada__serie_referencia", "ano_letivo")
-              .order_by("-criado_em", "-id"))
+              .prefetch_related("parcelas").order_by("-criado_em", "-id"))
         if g.get("q"):
             qs = qs.filter(Q(aluno__nome__icontains=g["q"]) | Q(aluno__codigo__icontains=g["q"])
                            | Q(numero__icontains=g["q"]))
@@ -34,6 +34,12 @@ class MatriculaListView(PaginacaoMixin, InstituicaoQuerysetMixin, ListView):
             qs = qs.filter(tipo=g["tipo"])
         if g.get("status") in Matricula.Status.values:
             qs = qs.filter(status=g["status"])
+        if g.get("pre") in ("aguardando_pagamento", "paga_aguardando"):
+            from django.db.models import Exists, OuterRef
+            from apps.finance.models import Parcela
+            paga = Exists(Parcela.objects.filter(matricula=OuterRef("pk"), numero=1, status="QUITADA"))
+            qs = qs.filter(pre_matricula_online=True, status=Matricula.Status.PENDENTE)
+            qs = qs.filter(paga) if g["pre"] == "paga_aguardando" else qs.exclude(paga)
         if g.get("ano"):
             qs = qs.filter(ano_letivo_id=g["ano"])
         if g.get("turma"):
@@ -46,7 +52,7 @@ class MatriculaListView(PaginacaoMixin, InstituicaoQuerysetMixin, ListView):
         ctx.update(filtros=g, anos=AnoLetivo.objects.filter(instituicao=self.instituicao),
                    turmas=Turma.objects.filter(instituicao=self.instituicao).order_by("-ano_letivo__ano", "nome"),
                    status_opcoes=Matricula.Status.choices,
-                   tem_filtro=any(g.get(k) for k in ("q", "tipo", "status", "ano", "turma")))
+                   tem_filtro=any(g.get(k) for k in ("q", "tipo", "status", "ano", "turma", "pre")))
         return ctx
 
 
@@ -246,9 +252,10 @@ class MatriculaAcaoView(AcessoMixin, TemplateView):
 
     template_name = "generic/confirm.html"
     PERMISSOES = {"ativar": "enrollments.change_matricula", "concluir": "enrollments.change_matricula",
-                  "cancelar": "enrollments.cancelar_matricula", "transferir": "enrollments.transferir_matricula"}
+                  "cancelar": "enrollments.cancelar_matricula", "transferir": "enrollments.transferir_matricula",
+                  "efetivar": "enrollments.efetivar_pre_matricula"}
     TITULOS = {"ativar": "Ativar matrícula", "concluir": "Concluir matrícula", "cancelar": "Cancelar matrícula",
-               "transferir": "Transferir de turma"}
+               "transferir": "Transferir de turma", "efetivar": "Efetivar matrícula"}
 
     def dispatch(self, request, *args, **kwargs):
         acao = kwargs["acao"]
@@ -284,6 +291,9 @@ class MatriculaAcaoView(AcessoMixin, TemplateView):
                    form=kw.get("form") or self.get_form(m),
                    cancelar_url=f"{reverse('students:aluno_ficha', args=[m.aluno_id])}?aba=matriculas",
                    botao=self.TITULOS[acao], botao_classe="btn-danger" if acao == "cancelar" else "btn-primary")
+        if acao == "efetivar":
+            ctx["subtitulo"] += (". Ao confirmar, a matrícula é efetivada e as demais parcelas do plano são geradas "
+                                 "(a 1ª parcela, já paga, é mantida).")
         return ctx
 
     def post(self, request, *args, **kwargs):
@@ -294,6 +304,14 @@ class MatriculaAcaoView(AcessoMixin, TemplateView):
             return self.render_to_response(self.get_context_data(form=form))
         d = form.cleaned_data if form is not None else {}
         try:
+            if acao == "efetivar":
+                from apps.finance.services import efetivar_pre_matricula
+                _, feita = efetivar_pre_matricula(m, request.user)
+                if not feita:
+                    messages.info(request, "Esta matrícula já estava efetivada (solicitação repetida ignorada).")
+                    return redirect(f"{reverse('students:aluno_ficha', args=[m.aluno_id])}?aba=matriculas")
+                messages.success(request, "Matrícula efetivada e demais parcelas geradas.")
+                return redirect(f"{reverse('students:aluno_ficha', args=[m.aluno_id])}?aba=financeiro")
             if acao == "ativar":
                 services.ativar_matricula(m, request.user)
             elif acao == "concluir":

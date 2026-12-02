@@ -12,6 +12,7 @@
   <div class="col-md-2"><label class="form-label small mb-1" for="f-t">Tipo</label><select id="f-t" class="form-select" name="tipo"><option value="">Todos</option><option value="OFICIAL" {% if filtros.tipo == 'OFICIAL' %}selected{% endif %}>Oficial</option><option value="NAO_OFICIAL" {% if filtros.tipo == 'NAO_OFICIAL' %}selected{% endif %}>Não oficial</option></select></div>
   <div class="col-md-2"><label class="form-label small mb-1" for="f-s">Situação</label><select id="f-s" class="form-select" name="status"><option value="">Todas</option>{% for v, l in status_opcoes %}<option value="{{ v }}" {% if filtros.status == v %}selected{% endif %}>{{ l }}</option>{% endfor %}</select></div>
   <div class="col-md-2"><label class="form-label small mb-1" for="f-a">Ano letivo</label><select id="f-a" class="form-select" name="ano"><option value="">Todos</option>{% for a in anos %}<option value="{{ a.pk|unlocalize }}" {% if filtros.ano == a.pk|stringformat:"s" %}selected{% endif %}>{{ a.ano }}</option>{% endfor %}</select></div>
+  <div class="col-md-3"><label class="form-label small mb-1" for="f-pre">Pré-matrícula online</label><select id="f-pre" class="form-select" name="pre"><option value="">Todas</option><option value="aguardando_pagamento" {% if filtros.pre == 'aguardando_pagamento' %}selected{% endif %}>Aguardando pagamento</option><option value="paga_aguardando" {% if filtros.pre == 'paga_aguardando' %}selected{% endif %}>Paga, aguardando efetivação</option></select></div>
   <div class="col-md-3"><label class="form-label small mb-1" for="f-tu">Turma</label><select id="f-tu" class="form-select" name="turma"><option value="">Todas</option>{% for t in turmas %}<option value="{{ t.pk|unlocalize }}" {% if filtros.turma == t.pk|stringformat:"s" %}selected{% endif %}>{{ t.nome }}</option>{% endfor %}</select></div>
   <div class="col-12"><button class="btn btn-outline-primary" type="submit"><i class="bi bi-funnel"></i> Filtrar</button> {% if tem_filtro %}<a class="btn btn-link" href="?">Limpar</a>{% endif %}</div>
 </div></form>
@@ -22,7 +23,7 @@
 <tr><td>{{ m.numero|default:"—" }}</td>
   <td><a href="{% url 'students:aluno_ficha' m.aluno_id %}?aba=matriculas">{{ m.aluno.nome }}</a><div class="small text-muted">{{ m.aluno.codigo }}</div></td>
   <td>{{ m.turma.nome }}{% if m.ano_letivo %}<div class="small text-muted">{{ m.ano_letivo.ano }}</div>{% endif %}</td>
-  <td>{{ m.get_tipo_display }}</td><td>{{ m.data_ingresso|date:"d/m/Y" }}</td><td>{% badge_matricula m %}</td>
-  <td class="text-end"><a class="btn btn-sm btn-outline-secondary" href="{% url 'students:aluno_ficha' m.aluno_id %}?aba=matriculas">Ficha</a></td></tr>
+  <td>{{ m.get_tipo_display }}</td><td>{{ m.data_ingresso|date:"d/m/Y" }}</td><td>{% badge_matricula m %}{% badge_pre_matricula m as pre %}{% if pre %}<div class="mt-1">{{ pre }}</div>{% endif %}</td>
+  <td class="text-end text-nowrap">{% if m.situacao_pre_matricula.0 == 'PAGA_AGUARDANDO' and perms.enrollments.efetivar_pre_matricula %}<a class="btn btn-sm btn-success" href="{% url 'enrollments:acao' m.pk 'efetivar' %}">Efetivar</a> {% endif %}<a class="btn btn-sm btn-outline-secondary" href="{% url 'students:aluno_ficha' m.aluno_id %}?aba=matriculas">Ficha</a></td></tr>
 {% empty %}{% include "components/vazio.html" with colspan=7 icone="journal-check" msg="Nenhuma matrícula registrada ainda." %}{% endfor %}
 {% endblock %}

@@ -2,6 +2,7 @@
 from django.conf import settings
 from django.contrib import messages
 from django.core.cache import cache
+from django.core.exceptions import ValidationError
 from django.db import IntegrityError
 from django.http import Http404
 from django.shortcuts import get_object_or_404, redirect, render
@@ -14,7 +15,7 @@ from apps.core.mixins import AcessoMixin
 
 from .forms import PreMatriculaForm
 from .models import LinkPreMatricula
-from .services import cadastrar_pre_matricula
+from .services import cadastrar_pre_matricula_com_cobranca
 
 LIMITE_ENVIOS = 5          # pré-matrículas por endereço (IP) ...
 JANELA_SEGUNDOS = 60 * 60  # ... por hora
@@ -102,8 +103,9 @@ class PreMatriculaPublicaView(View):
 
     def _render(self, request, link, form, status=200):
         cpf_dup = PreMatriculaForm.MSG_CPF_DUPLICADO in form.errors.get("cpf", [])
-        resp = render(request, self.template, {"escola": link.instituicao, "form": form, "cpf_duplicado": cpf_dup},
-                      status=status)
+        opcoes = form.opcoes_turma_plano() if form.tem_cobranca_na_pre_matricula else None
+        resp = render(request, self.template, {"escola": link.instituicao, "form": form, "cpf_duplicado": cpf_dup,
+                                               "opcoes_turma_plano": opcoes}, status=status)
         resp["Cache-Control"] = "no-store"
         resp["X-Robots-Tag"] = "noindex, nofollow"
         return resp
@@ -126,27 +128,86 @@ class PreMatriculaPublicaView(View):
         if not form.is_valid():
             return self._render(request, link, form)
         try:
-            aluno = cadastrar_pre_matricula(form=form, instituicao=escola)
+            aluno, parcela = cadastrar_pre_matricula_com_cobranca(form=form, instituicao=escola)
         except IntegrityError:  # CPF cadastrado por outra requisição ao mesmo tempo
             form.add_error("cpf", PreMatriculaForm.MSG_CPF_DUPLICADO)
+            return self._render(request, link, form)
+        except ValidationError as exc:  # p.ex. turma sem vagas: nada foi gravado
+            form.add_error("turma" if "turma" in form.fields else None, exc.messages[0])
             return self._render(request, link, form)
         try:
             cache.add(chave, 0, JANELA_SEGUNDOS)
             cache.incr(chave)
         except ValueError:
             cache.set(chave, 1, JANELA_SEGUNDOS)
-        request.session[SESSAO_CONCLUIDA] = {"codigo": aluno.codigo, "nome": aluno.nome}
+        dados = {"codigo": aluno.codigo, "nome": aluno.nome}
+        if parcela is not None:
+            cob = _cobranca_da_parcela(parcela)
+            dados.update(parcela_id=parcela.pk, cobranca_token=str(cob.token) if cob else "")
+        request.session[SESSAO_CONCLUIDA] = dados
         return redirect("students:pre_matricula_concluida", token=token)
+
+
+def _cobranca_da_parcela(parcela):
+    """Boleto vigente da parcela para mostrar ao responsável (cobrança com erro ou cancelada não é exibida)."""
+    from apps.billing.models import Cobranca
+    return (Cobranca.objects.filter(parcela=parcela, status__in=[Cobranca.Status.PENDENTE, Cobranca.Status.PAGA])
+            .order_by("-criado_em").first())
+
+
+def _painel_de_pagamento(parcela, cobranca):
+    """Dados da 1ª parcela da pré-matrícula para a página pública: valor, vencimento, situação e como pagar."""
+    from apps.enrollments.models import Matricula
+    from apps.finance.models import Parcela
+
+    m = parcela.matricula
+    if parcela.status == Parcela.Status.QUITADA:
+        estado = "MATRICULADO" if m.status == Matricula.Status.ATIVA else "PAGO"
+    elif parcela.status == Parcela.Status.CANCELADA or m.status == Matricula.Status.CANCELADA:
+        estado = "CANCELADO"
+    else:
+        estado = "AGUARDANDO"
+    return {"parcela": parcela, "cobranca": cobranca, "estado": estado,
+            "valor": parcela.valor_devido - parcela.valor_pago if estado == "AGUARDANDO" else parcela.valor_devido}
+
+
+def _resposta_publica(request, template, contexto):
+    resp = render(request, template, contexto)
+    resp["Cache-Control"] = "no-store"
+    resp["X-Robots-Tag"] = "noindex, nofollow"
+    return resp
 
 
 class PreMatriculaConcluidaView(View):
     def get(self, request, token):
-        link = _link_publico(token)
-        dados = request.session.pop(SESSAO_CONCLUIDA, None)
-        titulo, mensagem = link.textos_conclusao(dados)
-        resp = render(request, "students/pre_matricula_concluida.html",
-                      {"escola": link.instituicao, "dados": dados, "titulo": titulo, "mensagem": mensagem})
-        resp["Cache-Control"] = "no-store"
-        resp["X-Robots-Tag"] = "noindex, nofollow"
-        return resp
+        from apps.finance.models import Parcela
 
+        link = _link_publico(token)
+        dados = request.session.get(SESSAO_CONCLUIDA)
+        pagamento = None
+        if dados and dados.get("parcela_id"):  # mantém na sessão: o responsável pode atualizar a página para acompanhar
+            parcela = (Parcela.objects.select_related("matricula")
+                       .filter(pk=dados["parcela_id"], instituicao=link.instituicao).first())
+            if parcela is not None:
+                pagamento = _painel_de_pagamento(parcela, _cobranca_da_parcela(parcela))
+        else:
+            request.session.pop(SESSAO_CONCLUIDA, None)
+        titulo, mensagem = link.textos_conclusao(dados)
+        return _resposta_publica(request, "students/pre_matricula_concluida.html",
+                                 {"escola": link.instituicao, "dados": dados, "titulo": titulo, "mensagem": mensagem,
+                                  "pagamento": pagamento, "token": token})
+
+
+class PreMatriculaPagamentoView(View):
+    """Acompanhamento da cobrança da 1ª parcela, sem login: o endereço leva o código aleatório do boleto."""
+
+    def get(self, request, token, cobranca):
+        from apps.billing.models import Cobranca
+
+        link = _link_publico(token)
+        cob = get_object_or_404(Cobranca.objects.select_related("parcela__matricula", "parcela__aluno"),
+                                token=cobranca, instituicao=link.instituicao, eh_teste=False,
+                                parcela__matricula__pre_matricula_online=True)
+        return _resposta_publica(request, "students/pre_matricula_pagamento.html",
+                                 {"escola": link.instituicao, "aluno": cob.parcela.aluno,
+                                  "pagamento": _painel_de_pagamento(cob.parcela, cob)})

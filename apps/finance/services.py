@@ -4,7 +4,8 @@ Regras críticas ficam aqui (e em constraints de banco), nunca em views/template
 Valores monetários usam Decimal com arredondamento ROUND_HALF_UP; nunca float.
 """
 import calendar
-from datetime import date
+import logging
+from datetime import date, timedelta
 from decimal import ROUND_DOWN, ROUND_HALF_UP, Decimal, InvalidOperation
 
 from django.core.exceptions import ValidationError
@@ -21,6 +22,7 @@ from .models import (ZERO, AjusteParcela, Desconto, DescontoAplicado, DescontoPa
                      PlanoFinanceiro, Recebimento)
 
 CENTAVO = Decimal("0.01")
+log = logging.getLogger(__name__)
 
 
 def q2(valor):
@@ -72,12 +74,8 @@ def calcular_cronograma(*, valor_total, quantidade, data_primeira, dia_venciment
 
 
 
-def cronograma_do_plano(plano, descontos=()):
-    """Parcelas do plano. `descontos` (catálogo) entram em cada parcela; cada item traz o detalhe em `descontos`."""
-    itens = calcular_cronograma(
-        valor_total=plano.valor_total, quantidade=plano.quantidade_parcelas,
-        data_primeira=plano.data_primeira_parcela, dia_vencimento=plano.dia_vencimento,
-        desconto_percentual=plano.desconto_padrao_percentual)  # legado: planos antigos podem ter %, o formulário não oferece mais
+def _aplicar_descontos_ao_cronograma(itens, descontos):
+    """Acrescenta a cada item os descontos (qualquer objeto com tipo, valor e dia_limite): detalhe em `descontos`."""
     for it in itens:
         it["descontos"] = []
         restante = it["valor_original"] - it["desconto"]
@@ -88,6 +86,19 @@ def cronograma_do_plano(plano, descontos=()):
             it["desconto"] += v
         it["valor_devido"] = it["valor_original"] - it["desconto"]
     return itens
+
+
+def cronograma_do_plano(plano, descontos=(), vencimento_primeira=None):
+    """Parcelas do plano. `descontos` (catálogo) entram em cada parcela; cada item traz o detalhe em `descontos`.
+
+    `vencimento_primeira` troca só o vencimento da 1ª parcela (pré-matrícula); as demais seguem o plano."""
+    itens = calcular_cronograma(
+        valor_total=plano.valor_total, quantidade=plano.quantidade_parcelas,
+        data_primeira=plano.data_primeira_parcela, dia_vencimento=plano.dia_vencimento,
+        desconto_percentual=plano.desconto_padrao_percentual)  # legado: planos antigos podem ter %, o formulário não oferece mais
+    if vencimento_primeira:
+        itens[0]["vencimento"] = vencimento_primeira
+    return _aplicar_descontos_ao_cronograma(itens, descontos)
 
 
 # --------------------------------------------------------------------------- catálogo de descontos
@@ -198,8 +209,12 @@ def recalcular_status(parcela):
 # --------------------------------------------------------------------------- contratação
 
 @transaction.atomic
-def contratar_plano(*, matricula, plano, responsavel, usuario, descontos=()):
-    """Gera as parcelas da matrícula a partir do plano. Idempotente: uma matrícula tem um único contrato."""
+def contratar_plano(*, matricula, plano, responsavel, usuario, descontos=(), somente_primeira=False,
+                    vencimento_primeira=None):
+    """Gera as parcelas da matrícula a partir do plano. Idempotente: uma matrícula tem um único contrato.
+
+    `somente_primeira` (pré-matrícula online): gera só a 1ª parcela; as demais saem depois, no mesmo contrato,
+    por `gerar_parcelas_restantes`."""
     from apps.enrollments.models import Matricula
 
     mat = Matricula.objects.select_for_update().select_related("aluno", "instituicao").get(pk=matricula.pk)
@@ -225,6 +240,7 @@ def contratar_plano(*, matricula, plano, responsavel, usuario, descontos=()):
                 instituicao=inst, matricula=mat, plano=plano, responsavel=responsavel, plano_nome=plano.nome,
                 valor_total=plano.valor_total, quantidade_parcelas=plano.quantidade_parcelas,
                 desconto_padrao_percentual=plano.desconto_padrao_percentual,
+                data_primeira_parcela=plano.data_primeira_parcela, dia_vencimento=plano.dia_vencimento,
                 aplicar_encargos=plano.aplicar_encargos, multa_percentual=plano.multa_percentual,
                 juros_mensal_percentual=plano.juros_mensal_percentual, criado_por=usuario)
     except IntegrityError as exc:
@@ -232,7 +248,9 @@ def contratar_plano(*, matricula, plano, responsavel, usuario, descontos=()):
 
     hoje = timezone.localdate()
     parcelas = []
-    cronograma = cronograma_do_plano(plano, aplicar_descontos)
+    cronograma = cronograma_do_plano(plano, aplicar_descontos, vencimento_primeira if somente_primeira else None)
+    if somente_primeira:
+        cronograma = cronograma[:1]
     for it in cronograma:
         parcelas.append(Parcela(
             instituicao=inst, aluno=mat.aluno, matricula=mat, contrato=contrato, responsavel=responsavel,
@@ -257,6 +275,7 @@ def contratar_plano(*, matricula, plano, responsavel, usuario, descontos=()):
               entidade_id=contrato.pk, aluno_id=mat.aluno_id, descricao=f"{len(parcelas)} parcelas geradas",
               dados={"plano_id": plano.pk, "matricula_id": mat.pk, "responsavel_id": responsavel.pk,
                      "quantidade": len(parcelas), "valor_total": plano.valor_total,
+                     "somente_primeira": somente_primeira,
                      "descontos": [d.nome for d in aplicar_descontos]})
     from apps.billing import hooks  # registra os boletos no banco (somente se a cobrança bancária estiver ativa)
     hooks.parcelas_geradas(contrato, usuario)
@@ -290,6 +309,182 @@ def matricular_com_cobranca(*, aluno, turma, usuario, plano=None, responsavel=No
         contrato = contratar_plano(matricula=matricula, plano=plano, responsavel=responsavel, usuario=usuario,
                                    descontos=descontos)
     return matricula, contrato
+
+
+# --------------------------------------------------------------------------- pré-matrícula online com cobrança da 1ª parcela
+PRAZO_PRIMEIRA_PARCELA_DIAS = 3
+
+
+def vencimento_da_primeira_pre_matricula(plano, hoje=None):
+    """Vencimento da 1ª parcela cobrada na pré-matrícula: a data do plano, ou hoje + 3 dias se ela já passou
+    (o boleto não pode nascer vencido). As demais parcelas mantêm as datas originais do plano."""
+    hoje = hoje or timezone.localdate()
+    if plano.data_primeira_parcela >= hoje:
+        return plano.data_primeira_parcela
+    return hoje + timedelta(days=PRAZO_PRIMEIRA_PARCELA_DIAS)
+
+
+def planos_da_pre_matricula(instituicao):
+    """Planos ativos que cobram a 1ª parcela na pré-matrícula (turmas oficiais ainda abertas; módulo financeiro ligado)."""
+    if "financeiro" not in (instituicao.modulos or []):
+        return PlanoFinanceiro.objects.none()
+    return (PlanoFinanceiro.objects
+            .filter(instituicao=instituicao, situacao=PlanoFinanceiro.Situacao.ATIVO,
+                    cobrar_primeira_parcela_na_pre_matricula=True, turma__tipo="OFICIAL",
+                    turma__situacao__in=["PLANEJADA", "ATIVA"], turma__ano_letivo__isnull=False,
+                    turma__serie_ofertada__isnull=False)
+            .select_related("turma__ano_letivo", "turma__serie_ofertada__serie_referencia")
+            .order_by("turma__nome", "nome"))
+
+
+@transaction.atomic
+def iniciar_pre_matricula_com_cobranca(*, aluno, turma, plano, responsavel, hoje=None):
+    """Pré-matrícula online com cobrança antecipada: matrícula PENDENTE na turma do plano, contrato e SÓ a 1ª parcela.
+
+    Atômico: se algo falhar (p.ex. turma sem vagas), nada é gravado. A configuração "matricular automaticamente"
+    é copiada para a matrícula agora; mudá-la depois não altera este processo."""
+    from apps.core.models import ConfiguracaoGeral
+    from apps.enrollments.services import criar_matricula
+
+    inst = aluno.instituicao
+    if not planos_da_pre_matricula(inst).filter(pk=plano.pk, turma=turma).exists():
+        raise ValidationError("O plano escolhido não está disponível para pré-matrícula.")
+    efetivar = ConfiguracaoGeral.objects.filter(instituicao=inst, matricular_apos_primeira_parcela=True).exists()
+    matricula = criar_matricula(aluno=aluno, turma=turma, usuario=None, pendente=True, pre_matricula_online=True,
+                                efetivar_ao_pagar=efetivar)
+    contrato = contratar_plano(matricula=matricula, plano=plano, responsavel=responsavel, usuario=None,
+                               somente_primeira=True,
+                               vencimento_primeira=vencimento_da_primeira_pre_matricula(plano, hoje))
+    parcela = contrato.parcelas.get(numero=1)
+    registrar(instituicao=inst, usuario=None, acao="PRE_MATRICULA_COBRANCA_GERADA", entidade="Parcela",
+              entidade_id=parcela.pk, aluno_id=aluno.pk, descricao="1ª parcela cobrada na pré-matrícula online",
+              dados={"matricula_id": matricula.pk, "plano_id": plano.pk, "valor": parcela.valor_devido,
+                     "vencimento": parcela.vencimento.isoformat(), "efetivar_ao_pagar": efetivar})
+    return matricula, contrato, parcela
+
+
+@transaction.atomic
+def gerar_parcelas_restantes(contrato, usuario=None):
+    """Gera as parcelas do contrato que ainda não existem (2ª em diante). Idempotente e sem tocar nas existentes.
+
+    Usa o cronograma e os descontos guardados no CONTRATO, não o plano atual (que pode ter sido editado)."""
+    c = (ContratoFinanceiro.objects.select_for_update()
+         .select_related("instituicao", "matricula__aluno", "responsavel").get(pk=contrato.pk))
+    if c.status != ContratoFinanceiro.Status.ATIVO:
+        raise ValidationError("O contrato não está ativo.")
+    if c.data_primeira_parcela is None or c.dia_vencimento is None:
+        raise ValidationError("O contrato não guarda o cronograma do plano: não é possível gerar as parcelas restantes.")
+    existentes = set(c.parcelas.values_list("numero", flat=True))
+    faltam = [n for n in range(1, c.quantidade_parcelas + 1) if n not in existentes]
+    if not faltam:
+        return []
+    base = calcular_cronograma(valor_total=c.valor_total, quantidade=c.quantidade_parcelas,
+                               data_primeira=c.data_primeira_parcela, dia_vencimento=c.dia_vencimento,
+                               desconto_percentual=c.desconto_padrao_percentual)
+    itens = [it for it in _aplicar_descontos_ao_cronograma(base, list(c.descontos.all())) if it["numero"] in faltam]
+    hoje, mat = timezone.localdate(), c.matricula
+    novas = [Parcela(instituicao=c.instituicao, aluno=mat.aluno, matricula=mat, contrato=c, responsavel=c.responsavel,
+                     numero=it["numero"], descricao=f"{c.plano_nome} — parcela {it['numero']}/{c.quantidade_parcelas}",
+                     valor_original=it["valor_original"], desconto=it["desconto"], acrescimo=ZERO,
+                     valor_devido=it["valor_devido"], emissao=hoje, vencimento=it["vencimento"]) for it in itens]
+    for p in novas:  # bulk_create não dispara o gatilho de isolamento por escola
+        verificar_escola(p)
+    Parcela.objects.bulk_create(novas)
+    salvas = {p.numero: p for p in Parcela.objects.filter(contrato=c, numero__in=faltam)}
+    for it in itens:
+        for det in it["descontos"]:
+            if det["valor"] > 0:
+                DescontoParcela.objects.create(parcela=salvas[it["numero"]], aplicado=det["desconto"],
+                                               nome=det["desconto"].nome, valor=det["valor"], limite=det["limite"])
+    registrar(instituicao=c.instituicao, usuario=usuario, acao="PARCELAS_GERADAS", entidade="ContratoFinanceiro",
+              entidade_id=c.pk, aluno_id=mat.aluno_id, descricao=f"{len(novas)} parcelas restantes geradas",
+              dados={"matricula_id": mat.pk, "numeros": sorted(salvas), "restantes": True})
+    from apps.billing import hooks  # registra os boletos das parcelas novas (se a cobrança bancária estiver ativa)
+    hooks.parcelas_geradas(c, usuario, ids=[p.pk for p in salvas.values()])
+    return sorted(salvas.values(), key=lambda p: p.numero)
+
+
+@transaction.atomic
+def efetivar_pre_matricula(matricula, usuario=None, automatica=False):
+    """Conclui a pré-matrícula paga: matrícula ATIVA + demais parcelas, em uma transação. Retorna (matrícula, efetivada).
+
+    Idempotente: matrícula já ativa devolve (matrícula, False) sem gerar nada. Exige a 1ª parcela QUITADA."""
+    from apps.enrollments import services as ens
+    from apps.enrollments.models import Matricula
+
+    m = Matricula.objects.select_for_update().select_related("aluno", "instituicao", "turma").get(pk=matricula.pk)
+    if not m.pre_matricula_online:
+        raise ValidationError("Esta matrícula não veio da pré-matrícula online com cobrança antecipada.")
+    if m.status == Matricula.Status.ATIVA:
+        return m, False
+    if m.status != Matricula.Status.PENDENTE:
+        raise ValidationError(f"A matrícula está {m.get_status_display().lower()} e não pode ser efetivada.")
+    contrato = ContratoFinanceiro.objects.select_for_update().filter(matricula=m).first()
+    if contrato is None or contrato.status != ContratoFinanceiro.Status.ATIVO:
+        raise ValidationError("A matrícula não tem a cobrança da 1ª parcela.")
+    primeira = Parcela.objects.select_for_update().filter(contrato=contrato, numero=1).first()
+    if primeira is None or primeira.status != Parcela.Status.QUITADA:
+        raise ValidationError("A 1ª parcela ainda não foi paga: a matrícula só pode ser efetivada depois do pagamento.")
+    ens.ativar_pre_matricula(m, usuario, automatica=automatica)
+    novas = gerar_parcelas_restantes(contrato, usuario)
+    registrar(instituicao=m.instituicao, usuario=usuario, acao="PRE_MATRICULA_EFETIVADA", entidade="Matricula",
+              entidade_id=m.pk, aluno_id=m.aluno_id,
+              descricao="Matrícula efetivada automaticamente após o pagamento da 1ª parcela" if automatica
+              else "Matrícula efetivada pela escola",
+              dados={"automatica": automatica, "parcelas_geradas": len(novas), "contrato_id": contrato.pk})
+    m.refresh_from_db()
+    return m, True
+
+
+def processar_pagamento_pre_matricula(parcela, usuario=None):
+    """Chamado quando uma parcela é paga (banco, conciliação ou caixa). Só age na 1ª parcela de uma pré-matrícula online
+    pendente. A confirmação é sempre o recebimento já registrado, nunca a criação ou abertura do boleto.
+
+    Matrícula automática ligada: tenta efetivar. Se falhar, o pagamento continua registrado, a pré-matrícula fica
+    "paga, aguardando efetivação" e pode ser concluída pelo botão ou pela conciliação."""
+    from apps.enrollments.models import Matricula
+
+    if parcela.numero != 1 or parcela.status != Parcela.Status.QUITADA:
+        return None
+    m = (Matricula.objects.select_related("aluno", "instituicao")
+         .filter(pk=parcela.matricula_id, pre_matricula_online=True, status=Matricula.Status.PENDENTE).first())
+    if m is None:
+        return None
+    registrar(instituicao=m.instituicao, usuario=usuario, acao="PRE_MATRICULA_PAGA", entidade="Matricula",
+              entidade_id=m.pk, aluno_id=m.aluno_id, descricao="Pagamento da 1ª parcela confirmado",
+              dados={"parcela_id": parcela.pk, "efetivar_ao_pagar": m.efetivar_ao_pagar})
+    if not m.efetivar_ao_pagar:
+        return "aguardando_efetivacao"
+    try:
+        with transaction.atomic():  # savepoint: a falha desfaz só a efetivação, nunca o pagamento
+            efetivar_pre_matricula(m, usuario, automatica=True)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("Pré-matrícula %s: efetivação automática falhou (%s)", m.pk, type(exc).__name__)
+        registrar(instituicao=m.instituicao, usuario=usuario, acao="PRE_MATRICULA_EFETIVACAO_FALHOU",
+                  entidade="Matricula", entidade_id=m.pk, aluno_id=m.aluno_id,
+                  descricao="Efetivação automática falhou; a escola pode efetivar manualmente.",
+                  dados={"erro": type(exc).__name__})
+        return "falhou"
+    return "efetivada"
+
+
+def efetivar_pre_matriculas_pagas(instituicao, usuario=None):
+    """Recuperação: efetiva as pré-matrículas pagas com matrícula automática que ficaram pendentes (falha anterior)."""
+    from django.db.models import Exists, OuterRef
+
+    from apps.enrollments.models import Matricula
+
+    qs = (Matricula.objects.filter(instituicao=instituicao, pre_matricula_online=True, efetivar_ao_pagar=True,
+                                   status=Matricula.Status.PENDENTE)
+          .filter(Exists(Parcela.objects.filter(matricula=OuterRef("pk"), numero=1, status=Parcela.Status.QUITADA))))
+    feitas = 0
+    for m in qs:
+        try:
+            with transaction.atomic():
+                feitas += int(efetivar_pre_matricula(m, usuario, automatica=True)[1])
+        except Exception as exc:  # noqa: BLE001
+            log.warning("Pré-matrícula %s: nova tentativa falhou (%s)", m.pk, type(exc).__name__)
+    return feitas
 
 
 # --------------------------------------------------------------------------- ajustes
@@ -522,6 +717,8 @@ def registrar_recebimento(*, aluno, itens, forma, valor_recebido, usuario, token
                      "parcelas": ids})
     from apps.billing import hooks  # boleto pendente de parcela recebida no caixa é cancelado/atualizado no banco
     hooks.recebimento_registrado(parcelas, usuario)
+    for p in parcelas:  # pré-matrícula online: pagamento da 1ª parcela (qualquer forma) pode efetivar a matrícula
+        processar_pagamento_pre_matricula(p, usuario)
     return rec, True
 
 

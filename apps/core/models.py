@@ -74,6 +74,15 @@ class ConfiguracaoGeral(models.Model):
         help_text="As contas em aberto que vencem dentro deste prazo (e as vencidas) aparecem nas notificações.",
     )
 
+    matricular_apos_primeira_parcela = models.BooleanField(
+        "matricular aluno automaticamente após o pagamento da primeira parcela",
+        default=False,
+        help_text="Vale para a pré-matrícula online com cobrança da 1ª parcela. Marcado: quando o pagamento da 1ª "
+                  "parcela é confirmado, o sistema efetiva a matrícula e gera as demais parcelas sozinho. "
+                  "Desmarcado: a pré-matrícula fica \"paga, aguardando efetivação\" e a escola conclui a matrícula "
+                  "manualmente. A regra vigente na data da pré-matrícula é a que vale para aquele aluno.",
+    )
+
     class Meta:
         verbose_name = "configuração geral"
         verbose_name_plural = "configurações gerais"

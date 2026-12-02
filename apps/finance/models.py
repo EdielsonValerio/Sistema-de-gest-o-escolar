@@ -35,6 +35,10 @@ class PlanoFinanceiro(models.Model):
         "desconto padrão (%)", max_digits=5, decimal_places=2, default=ZERO,
         validators=[MinValueValidator(ZERO), MaxValueValidator(Decimal("100"))],
         help_text="Aplicado a cada parcela no momento da geração.")
+    cobrar_primeira_parcela_na_pre_matricula = models.BooleanField(
+        "cobrar primeira parcela na pré-matrícula", default=False,
+        help_text="Na pré-matrícula online, gera somente a 1ª parcela e a cobra do responsável. As demais parcelas "
+                  "só são geradas quando a matrícula é efetivada (depois do pagamento da 1ª parcela).")
     aplicar_encargos = models.BooleanField("cobrar multa e juros por atraso", default=False)
     multa_percentual = models.DecimalField("multa (%)", max_digits=5, decimal_places=2, default=ZERO,
                                            validators=[MinValueValidator(ZERO), MaxValueValidator(Decimal("100"))])
@@ -129,6 +133,10 @@ class ContratoFinanceiro(models.Model):
     valor_total = _dinheiro()
     quantidade_parcelas = models.PositiveSmallIntegerField()
     desconto_padrao_percentual = models.DecimalField(max_digits=5, decimal_places=2, default=ZERO)
+    # Cronograma do plano no momento da contratação: as parcelas geradas depois (pré-matrícula paga) saem daqui,
+    # e não do plano, que pode ter sido editado. Contratos antigos (sem esses campos) já nasceram completos.
+    data_primeira_parcela = models.DateField(null=True, blank=True)
+    dia_vencimento = models.PositiveSmallIntegerField(null=True, blank=True)
     aplicar_encargos = models.BooleanField(default=False)
     multa_percentual = models.DecimalField(max_digits=5, decimal_places=2, default=ZERO)
     juros_mensal_percentual = models.DecimalField(max_digits=5, decimal_places=2, default=ZERO)
@@ -143,6 +151,11 @@ class ContratoFinanceiro(models.Model):
 
     def __str__(self):
         return f"Contrato #{self.pk} — {self.plano_nome}"
+
+    @property
+    def parcelas_pendentes_de_geracao(self):
+        """Parcelas do plano ainda não geradas (pré-matrícula com cobrança só da 1ª parcela)."""
+        return max(self.quantidade_parcelas - self.parcelas.count(), 0)
 
 
 class ParcelaQuerySet(models.QuerySet):

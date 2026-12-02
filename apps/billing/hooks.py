@@ -21,13 +21,15 @@ def _ativa(instituicao):
     return services.cobranca_ativa(instituicao) is not None
 
 
-def parcelas_geradas(contrato, usuario):
-    """Parcelas novas de um contrato: registra o boleto de cada uma (se a cobrança estiver ativa)."""
+def parcelas_geradas(contrato, usuario, ids=None):
+    """Parcelas novas de um contrato: registra o boleto de cada uma (se a cobrança estiver ativa).
+
+    `ids`: só estas parcelas (geração das parcelas restantes); sem ele, todas as do contrato."""
     from . import services
 
     if not _ativa(contrato.instituicao):
         return
-    ids = list(contrato.parcelas.values_list("pk", flat=True))
+    ids = list(ids) if ids is not None else list(contrato.parcelas.values_list("pk", flat=True))
 
     def registrar():
         from apps.finance.models import Parcela

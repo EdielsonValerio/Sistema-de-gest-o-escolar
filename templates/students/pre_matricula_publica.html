@@ -28,6 +28,42 @@
 {% endif %}
 {% endblock %}
 {% block scripts %}
+{% if opcoes_turma_plano %}{{ opcoes_turma_plano|json_script:"opcoes-turma-plano" }}
+<script nonce="{{ csp_nonce }}">
+(function () {
+  // Ano e série escolhidos -> turmas com plano que cobra a 1ª parcela -> planos da turma. O servidor revalida tudo.
+  var dados = document.getElementById("opcoes-turma-plano"); if (!dados) return;
+  var opcoes = JSON.parse(dados.textContent);
+  var ano = document.querySelector("[name=ano_letivo]"), serie = document.querySelector("[name=serie]");
+  var turma = document.querySelector("[name=turma]"), plano = document.querySelector("[name=plano]");
+  if (!ano || !serie || !turma || !plano) return;
+  function bloco(e) { return e.closest("[class*=col-]"); }
+  function refazer(sel, itens) {
+    var atual = sel.value; sel.innerHTML = "";
+    var vazio = document.createElement("option"); vazio.value = ""; vazio.textContent = "— selecione —"; sel.appendChild(vazio);
+    itens.forEach(function (i) {
+      var o = document.createElement("option"); o.value = i.id; o.textContent = i.rotulo;
+      if (String(i.id) === String(atual)) o.selected = true; sel.appendChild(o);
+    });
+  }
+  function aplicar() {
+    var turmas = opcoes.filter(function (o) { return String(o.ano) === ano.value && String(o.serie) === serie.value; });
+    var mostrar = turmas.length > 0, linha = bloco(turma).parentElement;
+    [turma, plano].forEach(function (e) { bloco(e).style.display = mostrar ? "" : "none"; });
+    if (linha.previousElementSibling) linha.previousElementSibling.style.display = mostrar ? "" : "none";
+    refazer(turma, turmas.map(function (o) { return { id: o.turma, rotulo: o.nome }; }));
+    var escolhida = turmas.filter(function (o) { return String(o.turma) === turma.value; })[0];
+    refazer(plano, escolhida ? escolhida.planos : []);
+  }
+  ano.addEventListener("change", aplicar); serie.addEventListener("change", aplicar);
+  turma.addEventListener("change", function () {
+    var escolhida = opcoes.filter(function (o) { return String(o.turma) === turma.value; })[0];
+    plano.value = ""; refazer(plano, escolhida ? escolhida.planos : []);
+  });
+  aplicar();
+})();
+</script>
+{% endif %}
 <script nonce="{{ csp_nonce }}">
 (function () {
   var tipo = document.querySelector("[name=resp_tipo]"); if (!tipo) return;

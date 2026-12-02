@@ -1,0 +1,43 @@
+{% load ui billing_ui %}
+<div class="card mb-3 text-start"><div class="card-body">
+  <div class="d-flex justify-content-between align-items-start flex-wrap gap-2">
+    <div><div class="small text-muted">1ª parcela da matrícula</div><div class="fw-semibold">{{ pagamento.parcela.descricao }}</div></div>
+    <div class="text-end"><div class="small text-muted">Vencimento</div><div class="fs-5 fw-semibold">{{ pagamento.parcela.vencimento|date:"d/m/Y" }}</div></div>
+  </div>
+  <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mt-2">
+    <div><div class="small text-muted">Valor</div><div class="fs-3 fw-semibold money">{{ pagamento.valor|brl }}</div></div>
+    <div>
+      {% if pagamento.estado == "MATRICULADO" %}<span class="badge text-bg-success fs-6">Matrícula efetivada</span>
+      {% elif pagamento.estado == "PAGO" %}<span class="badge text-bg-success fs-6">Pagamento confirmado</span>
+      {% elif pagamento.estado == "CANCELADO" %}<span class="badge text-bg-secondary fs-6">Cobrança cancelada</span>
+      {% else %}<span class="badge text-bg-warning fs-6">Aguardando confirmação do pagamento</span>{% endif %}
+    </div>
+  </div>
+
+  {% if pagamento.estado == "MATRICULADO" %}
+    <div class="alert alert-success mt-3 mb-0">O pagamento foi confirmado e a matrícula está efetivada. A escola enviará as próximas orientações.</div>
+  {% elif pagamento.estado == "PAGO" %}
+    <div class="alert alert-success mt-3 mb-0">Recebemos o pagamento. A escola concluirá a sua matrícula em breve.</div>
+  {% elif pagamento.estado == "CANCELADO" %}
+    <div class="alert alert-secondary mt-3 mb-0">Esta cobrança foi cancelada. Não pague este boleto. Procure o colégio para saber como concluir a matrícula.</div>
+  {% else %}
+    <div class="alert alert-info mt-3">A matrícula só é concluída depois que o pagamento for confirmado. A confirmação pode levar algum tempo depois de você pagar; atualize esta página para acompanhar.</div>
+    {% if pagamento.cobranca %}
+      {% with cob=pagamento.cobranca %}
+      {% if cob.linha_digitavel %}<div class="border rounded p-2 mb-3 bg-light"><div class="small text-muted">Linha digitável do boleto</div><div class="fs-6 fw-semibold" style="letter-spacing:.04em;word-break:break-all">{{ cob.linha_digitavel|linha_fmt }}</div></div>{% endif %}
+      {% if cob.pix_copia_cola %}
+      <div class="row g-3 align-items-center">
+        {% if cob.pix_qrcode %}<div class="col-auto"><img src="{{ cob.qrcode_src }}" alt="QR Code Pix" width="160" height="160"></div>{% endif %}
+        <div class="col"><div class="fw-semibold"><i class="bi bi-qr-code"></i> Pague com Pix</div>
+          <div class="small text-muted mb-1">Aponte a câmera do aplicativo do seu banco para o QR Code ou use o Pix copia e cola:</div>
+          <textarea id="pix-cc" class="form-control form-control-sm" rows="3" readonly>{{ cob.pix_copia_cola }}</textarea>
+          <button class="btn btn-sm btn-outline-secondary mt-1" type="button" data-copiar="pix-cc"><i class="bi bi-clipboard"></i> Copiar</button></div>
+      </div>
+      {% endif %}
+      {% if cob.url_boleto %}<a class="btn btn-outline-primary mt-3" href="{{ cob.url_boleto }}" target="_blank" rel="noopener"><i class="bi bi-file-earmark-pdf"></i> Abrir o boleto (PDF)</a>{% endif %}
+      {% endwith %}
+    {% else %}
+      <div class="alert alert-warning mb-0">O boleto ainda não está disponível. Procure o colégio para pagar a 1ª parcela ou aguarde o contato da escola.</div>
+    {% endif %}
+  {% endif %}
+</div></div>

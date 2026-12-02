@@ -38,6 +38,10 @@ class Matricula(models.Model):
     matricula_anterior = models.OneToOneField("self", null=True, blank=True, on_delete=models.PROTECT,
                                               related_name="matricula_seguinte")
     observacoes = models.TextField("observações", blank=True)
+    # Matrícula pendente criada pela pré-matrícula online com cobrança da 1ª parcela.
+    pre_matricula_online = models.BooleanField("originada na pré-matrícula online", default=False)
+    # Cópia da configuração da escola no momento da pré-matrícula (mudar a configuração depois não altera este processo).
+    efetivar_ao_pagar = models.BooleanField("efetivar automaticamente ao pagar a 1ª parcela", default=False)
     criado_por = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL,
                                    related_name="+")
     criado_em = models.DateTimeField(auto_now_add=True)
@@ -49,6 +53,7 @@ class Matricula(models.Model):
         permissions = [
             ("transferir_matricula", "Pode transferir matrícula"),
             ("cancelar_matricula", "Pode cancelar matrícula"),
+            ("efetivar_pre_matricula", "Pode efetivar pré-matrícula paga"),
         ]
         indexes = [models.Index(fields=["instituicao", "numero"]), models.Index(fields=["aluno", "status"])]
         constraints = [
@@ -79,3 +84,20 @@ class Matricula(models.Model):
 
     def pode_transitar_para(self, novo):
         return novo in self.TRANSICOES[self.status]
+
+    @property
+    def primeira_parcela(self):
+        """1ª parcela (usa o prefetch de `parcelas`, quando houver, para não consultar por linha)."""
+        return next((p for p in self.parcelas.all() if p.numero == 1), None)
+
+    @property
+    def situacao_pre_matricula(self):
+        """(código, rótulo, cor) da pré-matrícula com cobrança antecipada, ou None se não se aplica."""
+        if not (self.pre_matricula_online and self.status == self.Status.PENDENTE):
+            return None
+        p = self.primeira_parcela
+        if p is None or p.status == "CANCELADA":
+            return ("COBRANCA_CANCELADA", "Cobrança da 1ª parcela cancelada", "secondary")
+        if p.status == "QUITADA":
+            return ("PAGA_AGUARDANDO", "Paga, aguardando efetivação", "success")
+        return ("AGUARDANDO_PAGAMENTO", "Aguardando pagamento", "warning")

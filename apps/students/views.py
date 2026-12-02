@@ -192,7 +192,8 @@ class AlunoFichaView(InstituicaoQuerysetMixin, DetailView):
         mats = list(aluno.matriculas.select_related("turma", "turma__serie_ofertada__serie_referencia",
                                                     "ano_letivo", "matricula_anterior", "criado_por",
                                                     "matricula_anterior__turma")
-                    .order_by("-criado_em", "-id"))
+                    .prefetch_related("parcelas").order_by("-criado_em", "-id"))
+        ctx["pre_matricula_pendente"] = next((m for m in mats if m.pre_matricula_online and m.status == "PENDENTE"), None)
         ctx["matriculas_oficiais"] = [m for m in mats if m.tipo == "OFICIAL"]
         ctx["matriculas_nao_oficiais"] = [m for m in mats if m.tipo == "NAO_OFICIAL"]
         ctx["mostrar_cpf"] = user.has_perm("students.ver_cpf_completo")

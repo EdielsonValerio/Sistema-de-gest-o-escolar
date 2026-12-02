@@ -47,7 +47,8 @@ class ConfiguracaoGeralForm(BaseModelForm):
     class Meta:
         model = ConfiguracaoGeral
         fields = ["exigir_plano_na_matricula", "itens_por_pagina", "permitir_saldo_negativo",
-                  "dias_aviso_contas_pagar", "historico_parcial"]
+                  "dias_aviso_contas_pagar", "historico_parcial", "matricular_apos_primeira_parcela"]
+        labels = {"matricular_apos_primeira_parcela": "Matricular aluno automaticamente após o pagamento da primeira parcela?"}
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
