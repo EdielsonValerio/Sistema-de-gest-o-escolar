@@ -250,3 +250,21 @@ Cada escola tem a **sua** configuração (provedor, ambiente, chave de API e dad
 **Cancelamento:** cancelar uma pré-matrícula ainda pendente cancela também a cobrança da 1ª parcela em aberto (e o boleto no banco), sem depender da permissão de cancelar parcelas. Parcela já paga não é alterada: eventual devolução é tratada pelo financeiro. Com a pré-matrícula pendente, a ficha não oferece "Vincular a turma"; depois de cancelada, a secretaria pode matricular por outro caminho.
 
 **Limitações:** o estorno de um recebimento da 1ª parcela **depois** da matrícula efetivada não desfaz a matrícula nem remove as demais parcelas (decisão da escola). O pagamento por boleto/Pix depende da cobrança bancária estar ativa; sem ela, a família é orientada a pagar na escola e o recebimento no caixa também efetiva.
+
+## Acesso ao Portal do Responsável na pré-matrícula online
+
+Ao concluir a pré-matrícula online, o sistema prepara o acesso do **responsável financeiro** ao Portal e envia um e-mail. Usa o mecanismo que já existia (conta própria do portal, **login = CPF só com dígitos**, senha criada pelo próprio responsável por link de uso único de 3 dias). Não há senha provisória: a senha nunca é gerada nem enviada, só o link de ativação (mínimo de 12 caracteres, validado como no resto do portal).
+
+**Pré-condições:** módulo Portal contratado e portal **ativado** na escola; responsável com **CPF válido** (dígitos verificadores). CNPJ, CPF ausente ou inválido não geram acesso (o cadastro conclui normalmente).
+
+| Situação do responsável | O que o sistema faz | E-mail |
+|---|---|---|
+| Novo | Cria o cadastro (fluxo atual), cria o acesso **liberado**, vincula o aluno | "Acesso ao Portal do Responsável – Cadastro realizado com sucesso": login (CPF), link de ativação, link do portal |
+| Já cadastrado, sem acesso | Reaproveita o cadastro (busca pelo CPF **normalizado**, sem duplicar), cria só o acesso e vincula o aluno | Igual ao anterior, **para o e-mail já cadastrado** |
+| Já tem acesso com senha | Só vincula o aluno; **não gera nem altera senha** | "Novo aluno vinculado ao seu Portal do Responsável" (CPF e senha de sempre) |
+
+**Segurança:** o e-mail digitado no formulário público só é usado para responsável **criado naquele envio**. Para quem já estava cadastrado, o link vai somente ao e-mail já guardado no cadastro (o CPF digitado não é verificado). Sem e-mail válido no cadastro, o acesso é criado, nada é enviado e a situação fica **"Sem e-mail válido"**. Acesso **revogado** ou ainda **não liberado** pela escola não é reativado e não recebe e-mail. O aluno entra com permissão **financeiro** (parcelas e boletos); o pedagógico continua sendo liberado pela escola.
+
+**Falha de e-mail:** o cadastro não é desfeito; o resultado (Enviado / Falha no envio / Sem e-mail válido), a data e o tipo ficam na ficha **Responsável → Acesso ao portal**, onde o botão **Enviar convite** reenvia (permissão `portal.gerenciar_acesso_portal`: Administrador e Secretaria). Nada de link ou senha vai para log, auditoria ou banco (só o hash do link). **Sem duplicidade:** repetir o processamento não cria outro acesso, vínculo ou e-mail; se já existe um link válido, não manda outro.
+
+**Limitações:** o Portal não tem "esqueci minha senha" automático; a recuperação é pela secretaria (**Redefinir senha** ou **Enviar convite**), e o e-mail orienta assim. Se a família não informar o CPF do responsável, o acesso precisa ser criado depois pela escola.

@@ -48,6 +48,15 @@ class ConfiguracaoPortal(models.Model):
 
 
 class AcessoResponsavel(models.Model):
+    class EmailTipo(models.TextChoices):
+        ACESSO = "ACESSO", "Dados de acesso (criar senha)"
+        ALUNO = "ALUNO", "Novo aluno vinculado"
+
+    class EmailSituacao(models.TextChoices):
+        ENVIADO = "ENVIADO", "Enviado"
+        FALHA = "FALHA", "Falha no envio"
+        SEM_EMAIL = "SEM_EMAIL", "Sem e-mail válido"
+
     instituicao = models.ForeignKey("core.Instituicao", on_delete=models.PROTECT, related_name="acessos_portal")
     responsavel = models.OneToOneField("students.Responsavel", on_delete=models.CASCADE, related_name="acesso_portal")
     login = models.CharField("login (CPF)", max_length=14, help_text="Somente dígitos do CPF do responsável.")
@@ -56,6 +65,11 @@ class AcessoResponsavel(models.Model):
     convite_hash = models.CharField(max_length=64, blank=True, editable=False)
     convite_expira = models.DateTimeField(null=True, blank=True, editable=False)
     ultimo_acesso = models.DateTimeField(null=True, blank=True, editable=False)
+    # último e-mail de acesso enviado ao responsável (convite de senha ou aviso de novo aluno): só o RESULTADO,
+    # nunca o link nem qualquer credencial.
+    email_acesso_em = models.DateTimeField("último e-mail de acesso", null=True, blank=True, editable=False)
+    email_acesso_tipo = models.CharField(max_length=10, blank=True, editable=False, choices=EmailTipo.choices)
+    email_acesso_situacao = models.CharField(max_length=10, blank=True, editable=False, choices=EmailSituacao.choices)
     revogado_em = models.DateTimeField(null=True, blank=True, editable=False)
     criado_em = models.DateTimeField(auto_now_add=True)
     criado_por = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL,

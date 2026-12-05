@@ -15,6 +15,11 @@
   <div>
     <div>Autorização da escola: {% if acesso.liberado %}<span class="badge text-bg-success">Liberado</span>{% else %}<span class="badge text-bg-danger">Não liberado{% if acesso.revogado_em %} (revogado em {{ acesso.revogado_em|date:"d/m/Y H:i" }}){% endif %}</span>{% endif %}</div>
     <div class="small text-muted mt-1">Senha: {% if acesso.tem_senha %}criada pelo responsável{% else %}ainda não criada{% endif %}{% if convite_pendente %} · convite pendente (vence {{ acesso.convite_expira|date:"d/m/Y H:i" }}){% endif %} · Último acesso: {{ acesso.ultimo_acesso|date:"d/m/Y H:i"|default:"nunca" }}</div>
+    <div class="small mt-1">E-mail de acesso:
+      {% if acesso.email_acesso_situacao %}<span class="badge text-bg-{% if acesso.email_acesso_situacao == 'ENVIADO' %}success{% else %}danger{% endif %}">{{ acesso.get_email_acesso_situacao_display }}</span>
+        <span class="text-muted">{{ acesso.get_email_acesso_tipo_display }} · {{ acesso.email_acesso_em|date:"d/m/Y H:i" }}</span>
+        {% if acesso.email_acesso_situacao != 'ENVIADO' %}<span class="text-muted">· confira o e-mail do responsável e use <strong>Enviar convite</strong> para reenviar.</span>{% endif %}
+      {% else %}<span class="text-muted">nenhum enviado ainda</span>{% endif %}</div>
   </div>
   <form method="post" class="d-flex flex-wrap gap-2">{% csrf_token %}
     {% if acesso.liberado %}

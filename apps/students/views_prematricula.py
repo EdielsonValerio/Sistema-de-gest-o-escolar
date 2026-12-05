@@ -1,4 +1,6 @@
 """Pré-matrícula online: link público por escola (configuração) e formulário aberto ao responsável."""
+import logging
+
 from django.conf import settings
 from django.contrib import messages
 from django.core.cache import cache
@@ -16,6 +18,8 @@ from apps.core.mixins import AcessoMixin
 from .forms import PreMatriculaForm
 from .models import LinkPreMatricula
 from .services import cadastrar_pre_matricula_com_cobranca
+
+log = logging.getLogger(__name__)
 
 LIMITE_ENVIOS = 5          # pré-matrículas por endereço (IP) ...
 JANELA_SEGUNDOS = 60 * 60  # ... por hora
@@ -135,6 +139,7 @@ class PreMatriculaPublicaView(View):
         except ValidationError as exc:  # p.ex. turma sem vagas: nada foi gravado
             form.add_error("turma" if "turma" in form.fields else None, exc.messages[0])
             return self._render(request, link, form)
+        _liberar_acesso_ao_portal(request, aluno, form)
         try:
             cache.add(chave, 0, JANELA_SEGUNDOS)
             cache.incr(chave)
@@ -146,6 +151,16 @@ class PreMatriculaPublicaView(View):
             dados.update(parcela_id=parcela.pk, cobranca_token=str(cob.token) if cob else "")
         request.session[SESSAO_CONCLUIDA] = dados
         return redirect("students:pre_matricula_concluida", token=token)
+
+
+def _liberar_acesso_ao_portal(request, aluno, form):
+    """Depois do cadastro concluído: acesso ao Portal do Responsável + e-mail. Qualquer falha aqui é registrada e
+    ignorada: o cadastro da família nunca é desfeito nem exige novo preenchimento."""
+    try:
+        from apps.portal.services import acesso_na_pre_matricula
+        acesso_na_pre_matricula(aluno, email_informado=form.cleaned_data.get("resp_email") or "", request=request)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("Pré-matrícula %s: acesso ao portal não preparado (%s)", aluno.pk, type(exc).__name__)
 
 
 def _cobranca_da_parcela(parcela):

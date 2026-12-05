@@ -1,11 +1,14 @@
 from django.core.exceptions import ValidationError
 from django.db import transaction
+from django.db.models import F, Value
+from django.db.models.functions import Replace
 from django.utils import timezone
 
 from apps.audit.services import registrar
 from apps.core import numbering
 
 from .models import Aluno, AlunoResponsavelFinanceiro as Vinculo, Responsavel
+from .utils import formatar_documento, so_digitos
 
 
 @transaction.atomic
@@ -18,6 +21,22 @@ def cadastrar_aluno(aluno, usuario):
               entidade_id=aluno.pk, aluno_id=aluno.pk, descricao="Aluno cadastrado",
               dados={"codigo": aluno.codigo})
     return aluno
+
+
+def buscar_responsavel_por_documento(instituicao, documento):
+    """Responsável da escola com este CPF/CNPJ, comparando só os DÍGITOS: "123.456.789-09" e "12345678909" são o mesmo
+    documento. Evita cadastro duplicado quando o documento foi gravado com formatação diferente."""
+    digitos = so_digitos(documento)
+    if not digitos:
+        return None
+    qs = Responsavel.objects.filter(instituicao=instituicao)
+    exato = qs.filter(documento__in={documento, digitos, formatar_documento(digitos)}).order_by("pk").first()
+    if exato:
+        return exato
+    sem_formato = F("documento")
+    for simbolo in (".", "-", "/", " "):
+        sem_formato = Replace(sem_formato, Value(simbolo), Value(""))
+    return qs.exclude(documento="").annotate(_digitos=sem_formato).filter(_digitos=digitos).order_by("pk").first()
 
 
 @transaction.atomic
@@ -59,7 +78,7 @@ def definir_responsavel_financeiro(aluno, responsavel, parentesco, usuario):
 def _responsavel_de_pessoa(aluno, nome, documento, telefone, usuario_email=""):
     """Reaproveita (por documento) ou cria um responsável a partir de dados de filiação do aluno."""
     if documento:
-        r = Responsavel.objects.filter(instituicao=aluno.instituicao, documento=documento).first()
+        r = buscar_responsavel_por_documento(aluno.instituicao, documento)
         if r:
             return r
     return Responsavel.objects.create(instituicao=aluno.instituicao, nome=nome, documento=documento,
@@ -86,7 +105,7 @@ def aplicar_responsavel_financeiro(aluno, dados, usuario):
         r = dados.get("resp_existente")
         if r is None:
             doc = dados.get("resp_documento") or ""
-            r = Responsavel.objects.filter(instituicao=aluno.instituicao, documento=doc).first() if doc else None
+            r = buscar_responsavel_por_documento(aluno.instituicao, doc) if doc else None
             if r is None:
                 r = Responsavel.objects.create(
                     instituicao=aluno.instituicao, nome=dados["resp_nome"], documento=doc,
